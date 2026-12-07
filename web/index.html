@@ -59,6 +59,41 @@ ul { margin: 6px 0; padding-left: 20px; } li { margin: 4px 0; }
 #modal > div { background: var(--card); width: 100%; max-width: 560px; border-radius: 16px 16px 0 0; padding: 16px 16px calc(var(--sab) + 16px); }
 #modal h3 { margin: 0 0 8px; }
 .btns { display: flex; gap: 8px; margin-top: 12px; } .btns button { flex: 1; }
+/* ====================================================================
+   Design 2026 (seit v1.5) - gemeinsame Grundlage aus Breathe Well 2.9,
+   eigene Akzentfarbe Lavendel. Nur Tokens und Bausteine, die Regeln oben bleiben.
+   ==================================================================== */
+:root {
+  --bg: #0C1220; --card: #141D30; --line: #22304A; --txt: #E9EEF6; --muted: #8E9BB3;
+  --acc: #A98BFF; --on-acc: #160B33; --good: #5BD19A; --bad: #F08A7A; --warn: #F2C14E;
+  --chip: #1B2740; --field: #0A1020; --shadow: 0 1px 0 rgba(255,255,255,0.03) inset, 0 6px 18px rgba(0,0,0,0.25);
+}
+html, body { -webkit-font-smoothing: antialiased; }
+body { background: radial-gradient(120% 50% at 10% -5%, rgba(169,139,255,0.14), transparent 60%), radial-gradient(90% 40% at 100% 0%, rgba(110,140,255,0.12), transparent 60%), var(--bg) fixed; min-height: 100vh; }
+header h1 { font-weight: 800; letter-spacing: -0.02em; }
+.card { border: none; border-radius: 20px; padding: 16px; box-shadow: var(--shadow); }
+.card h2 { color: var(--acc); font-size: 12px; letter-spacing: .08em; font-weight: 700; }
+.big { font-weight: 800; letter-spacing: -0.02em; }
+button, .chip { background: var(--chip); border: none; border-radius: 14px; }
+button.primary { background: var(--acc); color: var(--on-acc); border-radius: 999px; box-shadow: 0 6px 16px rgba(169,139,255,0.25); }
+button.ghost { background: none; box-shadow: inset 0 0 0 1px var(--line); }
+.chip { border-radius: 999px; }
+.chip.on { background: var(--acc); color: var(--on-acc); }
+.item { border-top-color: rgba(255,255,255,0.06); }
+textarea, input[type=text], input[type=number] { background: var(--field); border-color: var(--line); border-radius: 12px; }
+.bar { background: var(--field); }
+.bar i { background: linear-gradient(90deg, var(--acc), rgba(255,255,255,0.6)); }
+#modal { background: rgba(4,8,16,.6); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+#modal > div { border-radius: 24px 24px 0 0; box-shadow: 0 -10px 40px rgba(0,0,0,.4); }
+#play { border-radius: 999px; box-shadow: 0 8px 22px rgba(169,139,255,0.30); }
+#h-tap { border-radius: 24px; }
+.sw i { background: var(--field); border-color: var(--line); }
+.sw input:checked + i { background: var(--acc); border-color: var(--acc); }
+.sw input:checked + i::after { background: var(--on-acc); }
+.modes button { border-radius: 16px; }
+#pad { border: none; border-radius: 24px; background: linear-gradient(180deg, #2A2350 0%, #141D30 55%, #0C1220 100%); box-shadow: var(--shadow); }
+#pad .col.root { border-left-color: rgba(169,139,255,.55); }
+#pad .dot { background: radial-gradient(circle, rgba(169,139,255,.9), rgba(169,139,255,0) 70%); }
 </style>
 </head>
 <body>
@@ -775,7 +810,7 @@ VIEWS.info = () => {
     '<li><b>Flow-Timer:</b> Fokus-Blöcke mit Klang, Pausen in Stille, ein Gong an jedem Wechsel.</li>' +
     '<li><b>Herzschlag-Musik:</b> ein weicher Herzschlag mit Melodie im Tempo deines Pulses, auf Wunsch langsam ruhiger.</li>' +
     '<li><b>Klangmaler:</b> ein Instrument zum Wischen und Kippen, das nicht schief klingen kann.</li></ul></div>' +
-    '<div class="muted small">Klangraum v1.3</div>';
+    '<div class="muted small">Klangraum v1.5</div>';
 };
 function render(name) {
   if (!VIEWS[name]) name = 'home';

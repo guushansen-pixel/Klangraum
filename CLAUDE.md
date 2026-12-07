@@ -103,3 +103,5 @@ Neue Regeln dabei:
 Am Gerät offen für v1.3: wie Herzschlag und Klangmaler klingen, ob
 Mehrfinger-Wischen im WebView flüssig ist, die Kipp-Richtungen, und ob der
 Flow-Timer bei 25 Minuten Display-an sauber durchläuft.
+
+v1.5 (code 6, 2026-12-07): Design 2026 (gemeinsame Grundlage aus Breathe Well 2.9, Akzent Lavendel #A98BFF): angehängter CSS-Block „Design 2026“, nur Tokens und Bausteine. Schalter, Start-Knopf und Klangmaler-Fläche im Lavendel; `#night` bleibt schwarz. Nur CSS plus Versionsanzeige; im Browser geprüft (Start, Klangmaler). (1.4, code 5, war der Neubau mit AppBackup.)

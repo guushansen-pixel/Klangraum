@@ -18,8 +18,8 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$VersionName = '1.3',
-    [int]$VersionCode = 4,
+    [string]$VersionName = '1.5',
+    [int]$VersionCode = 6,
     [switch]$Release,
     [switch]$Install
 )
