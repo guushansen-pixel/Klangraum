@@ -105,3 +105,15 @@ Mehrfinger-Wischen im WebView flüssig ist, die Kipp-Richtungen, und ob der
 Flow-Timer bei 25 Minuten Display-an sauber durchläuft.
 
 v1.5 (code 6, 2026-12-07): Design 2026 (gemeinsame Grundlage aus Breathe Well 2.9, Akzent Lavendel #A98BFF): angehängter CSS-Block „Design 2026“, nur Tokens und Bausteine. Schalter, Start-Knopf und Klangmaler-Fläche im Lavendel; `#night` bleibt schwarz. Nur CSS plus Versionsanzeige; im Browser geprüft (Start, Klangmaler). (1.4, code 5, war der Neubau mit AppBackup.)
+
+v1.6 (code 7, 2026-12-13): Hintergrundwiedergabe vorbereitet, in einer
+Cloud-Sitzung gebaut, **noch keine APK und am Gerät ungeprüft**.
+Vordergrunddienst `android-src/KlangService.java` (mediaPlayback), Brücke
+`KrAndroid.setBackground` hängt am `onstatechange` des `AudioContext`;
+`build.ps1` setzt die Manifest-Einträge und entschärft `webView.onPause()`/
+`pauseTimers()` der MainActivity, falls das Template sie hat
+(`-NoBackground` baut ohne Dienst). Java gegen Android-14-API kompiliert,
+Patch-Logik mit pwsh gegen ein Attrappen-Template geprüft. Web: `aheadSec`
+(Vorlauf 2,5 s im Hintergrund), Hintergrund-Prüfung `bgResult`/`BG`.
+Selbsttest 48/48. Testcheckliste fürs Handy: Claude Doc „Klangraum
+Gerätetest“.

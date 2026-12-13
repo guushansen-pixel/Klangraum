@@ -13,7 +13,11 @@ import android.webkit.JavascriptInterface;
  * setBrightness(v): Helligkeit nur fuer dieses Fenster, 0..1 (fuer den
  *   Nachtbildschirm); ein negativer Wert gibt sie an das System zurueck.
  *
- * Beides braucht keine Berechtigung. Die Quelle liegt in
+ * setBackground(on): startet/beendet den Vordergrunddienst KlangService,
+ *   damit der Klang bei Display aus und in anderen Apps weiterlaeuft (v1.6).
+ *
+ * setKeepScreenOn und setBrightness brauchen keine Berechtigung;
+ * setBackground braucht die Manifest-Eintraege, die build.ps1 setzt. Die Quelle liegt in
  * klangraum\android-src und wird von build.ps1 ins generierte Projekt kopiert.
  */
 public class ScreenBridge {
@@ -43,5 +47,15 @@ public class ScreenBridge {
                 : Math.max(0.01f, Math.min(1f, value));
             activity.getWindow().setAttributes(lp);
         });
+    }
+
+    @JavascriptInterface
+    public void setBackground(final boolean on) {
+        try {
+            KlangService.set(activity, on);
+        } catch (RuntimeException e) {
+            // z. B. ForegroundServiceStartNotAllowedException: dann eben ohne Dienst weiter.
+            android.util.Log.w("Klangraum", "Vordergrunddienst nicht moeglich", e);
+        }
     }
 }

@@ -127,6 +127,10 @@ function bellHz(root, step) { return root * 4 * Math.pow(2, PENTA[step % PENTA.l
 // Binaurale Schwebung nach sec Sekunden: fest, oder linear von beat nach ziel in dauer Minuten.
 function beatAt(p, sec) { return p.dauer > 0 ? p.beat + (p.ziel - p.beat) * clamp(sec / (p.dauer * 60), 0, 1) : p.beat; }
 // Ausblenden am Ende des Timers: in der letzten Minute linear auf 0.
+// Vorlauf fuer zeitgesteuerte Ebenen: knapp im Vordergrund, grosszuegig im Hintergrund (gedrosselte Takte).
+function aheadSec(hidden) { return hidden ? 2.5 : 0.3; }
+// Hintergrund-Pruefung: wall = Sekunden verdeckt (bis Klang regulaer endete), audio = so weit lief die Audio-Uhr.
+function bgResult(wall, audio) { return wall < 5 ? null : { min: Math.round(wall / 6) / 10, anteil: Math.round(clamp(audio / wall, 0, 1) * 100) / 100 }; }
 function timerGain(remainSec, vol) { return remainSec <= 0 ? 0 : vol * Math.min(1, remainSec / 60); }
 // Rauschen als Schleife: n Werte, an der Nahtstelle ueberblendet, auf gleiche Lautheit gebracht.
 // weiss = alle Frequenzen gleich, rosa = hoehenaermer, braun = dumpf und tief.
@@ -187,15 +191,16 @@ const LAYERS = {
       L.update(p); return L;
     } },
   regen: { name: 'Regen', def: { on: false, vol: 0.5, staerke: 0.5 },
-    build(ac, out, p) {
+    build(ac, out, p, ctx) {
       const g = ac.createGain(), hp = ac.createBiquadFilter(), gh = ac.createGain(), src = loopSource(ac, 'rosa');
+      const ahead = () => (ctx && ctx.ahead ? ctx.ahead() : 0.3);
       hp.type = 'highpass'; hp.frequency.value = 1500; g.gain.value = 0; src.connect(hp); hp.connect(gh); gh.connect(g); g.connect(out);
       let next = 0;
       const L = { update(q) { p = q; setP(gh.gain, 0.3 + 1.1 * p.staerke, ac); setP(g.gain, volGain(p.vol), ac); },
         // Einzelne Tropfen: kurze, hell gefilterte Rauschstoesse an zufaelligen Stellen im Stereobild.
         tick(now) {
           if (next < now) next = now;
-          while (next < now + 0.3) {
+          while (next < now + ahead()) {
             const d = ac.createBufferSource(), bp = ac.createBiquadFilter(), e = ac.createGain(), len = 0.03 + Math.random() * 0.06;
             d.buffer = noiseBuffer(ac, 'weiss'); bp.type = 'bandpass'; bp.frequency.value = 1800 + Math.random() * 5500; bp.Q.value = 1.5 + Math.random() * 3;
             e.gain.setValueAtTime(0, next); e.gain.linearRampToValueAtTime(0.25 + Math.random() * 0.6, next + 0.003); e.gain.exponentialRampToValueAtTime(0.001, next + len);
@@ -238,7 +243,7 @@ const LAYERS = {
       const L = { update(q) { p = q; setP(g.gain, volGain(p.vol) * 0.8, ac); },
         tick(now) {
           if (next < now) next = now + 0.2;
-          while (next < now + 0.3) {
+          while (next < now + (ctx.ahead ? ctx.ahead() : 0.3)) {
             const hz = bellHz(midiHz(ctx.root()), Math.floor(Math.random() * PENTA.length)), e = ac.createGain(), dec = 2 + Math.random() * 2.5;
             e.gain.setValueAtTime(0, next); e.gain.linearRampToValueAtTime(0.22 + Math.random() * 0.2, next + 0.012); e.gain.exponentialRampToValueAtTime(0.0008, next + dec);
             [[1, 1], [2.005, 0.16]].forEach(h => { const o = ac.createOscillator(), a = ac.createGain(); o.frequency.value = hz * h[0]; a.gain.value = h[1]; o.connect(a); a.connect(e); o.start(next); o.stop(next + dec + 0.05); });
@@ -309,18 +314,37 @@ S.layers = normLayers(S.layers); S.own = (S.own || []).map(p => ({ name: String(
 // over = Ebenen eines Modus (Flow-Timer) statt der Mischung von der Startseite; fade = Faktor 0..1 obendrauf.
 const E = { ac: null, master: null, live: {}, playing: false, timer: 0, end: 0, stopTo: 0, over: null, fade: 1, hold: 0 };
 const curLayers = () => E.over || S.layers;
-const ctxApi = { root: () => curLayers().drone.root };
+// ahead: wie weit Regen und Glocken im Voraus planen. Im Hintergrund drosselt der Browser die Takte auf
+// etwa einmal pro Sekunde; mit 0,3 s Vorlauf gaebe das Luecken im Regen.
+const ctxApi = { root: () => curLayers().drone.root, ahead: () => aheadSec(document.hidden) };
 // Klang bereitstellen. Ebenen einer eben gestoppten Mischung sofort abbauen, statt sie unter dem neuen Klang weiterlaufen zu lassen.
 function ensureAudio() {
   clearTimeout(E.stopTo);
-  if (!E.ac) { E.ac = new (window.AudioContext || window.webkitAudioContext)(); E.master = makeMaster(E.ac); }
+  if (!E.ac) {
+    E.ac = new (window.AudioContext || window.webkitAudioContext)(); E.master = makeMaster(E.ac);
+    // Laeuft Klang, haelt ein Android-Vordergrunddienst die App bei Display aus am Leben (KrAndroid.setBackground).
+    E.ac.onstatechange = () => { if (NATIVE && NATIVE.setBackground) NATIVE.setBackground(E.ac.state === 'running'); };
+  }
   if (E.ac.state !== 'running') E.ac.resume();
   if (!E.playing) ORDER.forEach(applyLayer);
   return E.ac;
 }
 function busy() { return E.playing || D.on || F.on || H.on || M.on; }
 // Klang abschalten, sobald nichts mehr laeuft (und ein Gong ausgeklungen ist).
-function idle() { if (!E.ac || busy()) return; const w = E.hold - Date.now(); if (w > 0) { setTimeout(idle, w + 50); return; } E.ac.suspend(); }
+function idle() { if (!E.ac || busy()) return; const w = E.hold - Date.now(); if (w > 0) { setTimeout(idle, w + 50); return; } if (BG.t && !BG.end) BG.end = Date.now(); E.ac.suspend(); }
+// Hintergrund-Pruefung: Beim Verdecken (Display aus, andere App) Uhrzeit und Audio-Uhr merken, beim Zurueckkommen vergleichen.
+const BG = { t: 0, a: 0, end: 0, key: 'klangraum.bgcheck.v1' };
+function bgLast() { try { return JSON.parse(localStorage.getItem(BG.key)); } catch (e) { return null; } }
+document.addEventListener('visibilitychange', () => {
+  if (!E.ac) return;
+  if (document.hidden) { Object.assign(BG, busy() && E.ac.state === 'running' ? { t: Date.now(), a: E.ac.currentTime, end: 0 } : { t: 0 }); if (E.playing) tick(); return; }
+  if (!BG.t) return;
+  const r = bgResult(((BG.end || Date.now()) - BG.t) / 1000, E.ac.currentTime - BG.a); BG.t = 0;
+  if (!r) return;
+  r.d = new Date().toISOString(); try { localStorage.setItem(BG.key, JSON.stringify(r)); } catch (e) {}
+  console.log('Hintergrund-Pruefung', r);
+  if (r.anteil < 0.9) openModal('<h3>Klang im Hintergrund unterbrochen</h3><p class="small">Die App war ' + r.min.toLocaleString('de-DE') + ' min verdeckt, der Klang lief davon nur ' + Math.round(r.anteil * 100) + ' %. Lass die App zum Einschlafen offen und nutze den Nachtbildschirm.</p><div class="btns"><button class="primary" id="m-x">Verstanden</button></div>', () => { $('m-x').onclick = closeModal; });
+});
 function masterTo(v, tc) { E.master.gain.cancelScheduledValues(E.ac.currentTime); E.master.gain.setTargetAtTime(v, E.ac.currentTime, tc || 0.3); }
 function keepOn(on) { if (NATIVE && NATIVE.setKeepScreenOn) NATIVE.setKeepScreenOn(on); }
 // Alle Sonder-Modi beenden, ausser dem genannten.
@@ -803,15 +827,19 @@ VIEWS.info = () => {
     '<div class="card"><h2>Gut zu wissen</h2><ul class="small">' +
     '<li>Zum Einschlafen leise stellen. Dauerhaft lautes Rauschen über Kopfhörer kann dem Gehör schaden.</li>' +
     '<li>Der Nachtbildschirm macht das Display schwarz und dunkel; Tippen beendet ihn. Der Klang läuft, solange die App geöffnet ist.</li>' +
-    '<li>Ob der Klang bei ausgeschaltetem Display weiterläuft, hängt vom Handy ab. Verlass dich fürs Einschlafen auf den Nachtbildschirm.</li>' +
+    '<li>Bei ausgeschaltetem Display oder in einer anderen App hält ein Eintrag in der Benachrichtigungsleiste den Klang am Leben. Klappt das auf deinem Handy nicht, meldet die App es beim Zurückkommen; dann verlass dich auf den Nachtbildschirm.</li>' + bgInfo() +
     '<li>Für binaurale Beats ist die Studienlage dünn und uneinheitlich. Sieh sie als angenehmen Klang, nicht als Mittel mit sicherer Wirkung. Bei Epilepsie vorher ärztlich nachfragen.</li></ul></div>' +
     '<div class="card"><h2>Die Modi</h2><ul class="small">' +
     '<li><b>Atem-Dirigent:</b> Handy auf dem Bauch, dein Atem steuert die Brandung.</li>' +
     '<li><b>Flow-Timer:</b> Fokus-Blöcke mit Klang, Pausen in Stille, ein Gong an jedem Wechsel.</li>' +
     '<li><b>Herzschlag-Musik:</b> ein weicher Herzschlag mit Melodie im Tempo deines Pulses, auf Wunsch langsam ruhiger.</li>' +
     '<li><b>Klangmaler:</b> ein Instrument zum Wischen und Kippen, das nicht schief klingen kann.</li></ul></div>' +
-    '<div class="muted small">Klangraum v1.5</div>';
+    '<div class="muted small">Klangraum v1.6</div>';
 };
+function bgInfo() {
+  const r = bgLast(); if (!r) return '';
+  return '<li>Letzte Hintergrund-Prüfung (' + new Date(r.d).toLocaleDateString('de-DE') + '): ' + r.min.toLocaleString('de-DE') + ' min verdeckt, Klang lief ' + Math.round(r.anteil * 100) + ' %.</li>';
+}
 function render(name) {
   if (!VIEWS[name]) name = 'home';
   $('title').textContent = { info: 'Info', atem: 'Atem-Dirigent', flow: 'Flow-Timer', puls: 'Herzschlag-Musik', maler: 'Klangmaler' }[name] || 'Klangraum'; $('back').style.visibility = name === 'home' ? 'hidden' : 'visible';
@@ -865,6 +893,8 @@ async function krTests() {
   t('braun: Schleife ohne Sprung an der Naht', seam < 4 * stepRms, seam.toFixed(4) + ' bei ueblichem Schritt ' + stepRms.toFixed(4));
   t('Mischungen kennen nur vorhandene Ebenen und Regler', PRESETS.every(p => ORDER.every(id => Object.keys(p.layers[id]).sort().join() === Object.keys(LAYERS[id].def).sort().join())) && PRESETS.every(p => ORDER.some(id => p.layers[id].on)));
   t('normLayers fuellt fehlende Regler auf', normLayers({ noise: { on: true } }).noise.ton === 0.55 && normLayers(null).regen.on === false);
+
+  t('Hintergrund: Vorlauf und Pruefung', aheadSec(false) === 0.3 && aheadSec(true) === 2.5 && bgResult(3, 3) === null && JSON.stringify(bgResult(600, 600)) === '{"min":10,"anteil":1}' && bgResult(600, 150).anteil === 0.25 && bgResult(60, 61).anteil === 1);
 
   // Flow-Timer
   const fp = flowPlan({ fokus: 25, pause: 5, runden: 3 });

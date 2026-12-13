@@ -4,7 +4,9 @@ Offline-Android-App: Klanglandschaften zum Einschlafen, Konzentrieren und
 Meditieren, die das Handy im Moment des Abspielens selbst berechnet (Web
 Audio). Es gibt keine einzige Audiodatei, und nichts wiederholt sich.
 
-APK: [dist/klangraum-1.2.apk](dist/klangraum-1.2.apk) (v1.2; die APK für v1.3 ist noch nicht gebaut)
+APK: [dist/klangraum-1.4.apk](dist/klangraum-1.4.apk) (v1.4). Für v1.5 (Design) und v1.6
+(Hintergrundwiedergabe) ist noch keine APK gebaut: am Laptop
+`.\build.ps1 -VersionName 1.6 -VersionCode 7 -Release`.
 
 ## Ebenen
 
@@ -41,10 +43,19 @@ abgestimmt, kein Mensch hat sie bisher gehört.
 
 ## Grenzen
 
-- Der Klang läuft, solange die App im Vordergrund ist; dafür bleibt das
-  Display an (Nachtbildschirm). Ob er bei ausgeschaltetem Display oder in
-  einer anderen App weiterläuft, ist ungeprüft. Sicher ginge das nur mit
-  einem Android-Vordergrunddienst, den die App nicht hat.
+- Während Klang läuft, bleibt das Display an (Nachtbildschirm). Seit v1.6
+  läuft dazu ein Android-Vordergrunddienst (`KlangService`, Typ
+  mediaPlayback, ruhige Benachrichtigung „Klang läuft"), damit der Klang
+  auch bei ausgeschaltetem Display oder in einer anderen App weiterläuft.
+  Die Web-App schaltet ihn über `KrAndroid.setBackground` mit dem Zustand
+  des `AudioContext` an und aus. Im Hintergrund planen Regen und Glocken
+  2,5 s statt 0,3 s voraus (`aheadSec`), weil der Browser die Takte dort
+  drosselt. Am Gerät ist das alles noch ungeprüft; `build.ps1
+  -NoBackground` baut notfalls ohne Dienst.
+- Hintergrund-Prüfung: Wird die App verdeckt, während Klang läuft, merkt
+  sie sich Uhrzeit und Audio-Uhr und vergleicht beim Zurückkommen
+  (`bgResult`). Lief der Klang weniger als 90 % der Zeit, sagt sie es in
+  einem Dialog; das letzte Ergebnis steht unter Info.
 - Binaurale Beats brauchen Kopfhörer; die Studienlage zu ihrer Wirkung ist
   dünn und uneinheitlich.
 
@@ -54,7 +65,8 @@ abgestimmt, kein Mensch hat sie bisher gehört.
 und ihre Regler), `own` (eigene Mischungen `[{name, layers}]`), `schema`,
 `dirigent`, seit v1.3 `flow` (`fokus`, `pause`, `runden`, `mix`, `pauseMix`,
 `log: [{d, min}]`), `puls` (`bpm`, `modus`, `ziel`, `min`) und `maler`
-(`teppich`). Mischungen im Flow-Timer sind über den Namen verwiesen
+(`teppich`). Seit v1.6 zusätzlich `klangraum.bgcheck.v1`: letzte
+Hintergrund-Prüfung `{min, anteil, d}`. Mischungen im Flow-Timer sind über den Namen verwiesen
 (`b:Fokus`, `o:Eigene`); gibt es sie nicht mehr, gilt wieder „Fokus".
 
 ## Flow-Timer
