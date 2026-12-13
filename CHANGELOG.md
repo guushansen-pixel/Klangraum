@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.6 (code 7) – 2026-12-13
+
+- Klang im Hintergrund: Ein Android-Vordergrunddienst mit ruhiger
+  Benachrichtigung hält die App am Leben, solange Klang läuft, damit er bei
+  ausgeschaltetem Display und in anderen Apps weiterspielt. Hält das
+  Template den WebView beim Verlassen an, tut es das jetzt nur noch ohne
+  laufenden Klang. Notausgang: `build.ps1 -NoBackground`.
+- Regen und Glocken planen im Hintergrund weiter voraus, damit gedrosselte
+  Takte keine Lücken reißen.
+- Hintergrund-Prüfung: Kommt man zurück und der Klang lief in der
+  Zwischenzeit nicht durch, sagt die App es; das letzte Ergebnis steht unter
+  Info.
+- Am Gerät noch ungeprüft.
+
+## 1.5 (code 6) – 2026-12-07
+
+- Design 2026 (gemeinsame Grundlage aus Breathe Well 2.9): Schalter,
+  Start-Knopf und Klangmaler-Fläche im Akzent Lavendel; der
+  Nachtbildschirm bleibt schwarz. Nur Aussehen, keine Funktionsänderung.
+
 ## 1.4 (code 5) – 2026-12-03
 
 - Neu gebaut mit dem apk-builder-Template vom 2026-12-03: **gemeinsame Sicherung über HealthLog** (ab HealthLog 1.5). Die App schickt einmal am Tag beim Öffnen still ihren Datenstand an HealthLog und kann von dort wiederhergestellt werden (`AppBackup.java`). Am App-Code nichts geändert.

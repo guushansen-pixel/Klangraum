@@ -11,6 +11,12 @@
     Bewusst OHNE -KeepScreenOn: Das Display soll nur an bleiben, waehrend
     Klang laeuft; das steuert die Web-App ueber die Bruecke.
 
+    Seit v1.6 kommt der Vordergrunddienst KlangService dazu (Klang laeuft bei
+    Display aus und in anderen Apps weiter): Java-Quelle, Manifest-Eintraege
+    und ein Schutz, falls die MainActivity des Templates den WebView in
+    onPause anhaelt. -NoBackground baut ohne Dienst (Stand v1.5), falls er
+    Aerger macht; die Web-App kommt mit beidem zurecht.
+
     Mit -Release landet die signierte APK zusaetzlich als
     dist\klangraum-<Version>.apk (aeltere dist-APKs werden entfernt).
 .EXAMPLE
@@ -18,9 +24,10 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$VersionName = '1.5',
-    [int]$VersionCode = 6,
+    [string]$VersionName = '1.6',
+    [int]$VersionCode = 7,
     [switch]$Release,
+    [switch]$NoBackground,
     [switch]$Install
 )
 
@@ -70,6 +77,40 @@ webView.setWebViewClient(new LocalWebViewClient());
         // Display-Bruecke: siehe klangraum\android-src\ScreenBridge.java.
         webView.addJavascriptInterface(new ScreenBridge(this), "KrAndroid");
 '@.TrimEnd() 'setWebViewClient'
+
+# --- Vordergrunddienst (seit v1.6) -----------------------------------------
+# Die Quelle kommt immer mit, weil ScreenBridge sie kennt. Ohne Manifest-Eintrag
+# (-NoBackground) startet setBackground einfach nichts.
+$svc = [System.IO.File]::ReadAllText((Join-Path $ProjectRoot 'android-src\KlangService.java'))
+$svc = Replace-Once $svc 'package __PACKAGE__;' "package $PackageId;" 'package-Platzhalter (KlangService)'
+Write-TextNoBom -Path (Join-Path $javaDir 'KlangService.java') -Content $svc
+
+if (-not $NoBackground) {
+
+    # Haelt das Template den WebView in onPause an, liefe im Hintergrund kein Klang
+    # (pauseTimers stoppt alle JS-Takte). Nur anhalten, wenn kein Klang laeuft.
+    foreach ($call in @('webView.onPause();', 'webView.pauseTimers();')) {
+        if ($java.Contains($call)) {
+            $java = $java.Replace($call, "if (!KlangService.isRunning()) $call")
+            Write-Host "  [ok] $call nur noch ohne laufenden Klang" -ForegroundColor Green
+        }
+    }
+
+    $manifestPath = Join-Path $appDir 'app\src\main\AndroidManifest.xml'
+    $manifest = [System.IO.File]::ReadAllText($manifestPath)
+    $perms = ''
+    foreach ($perm in @('android.permission.FOREGROUND_SERVICE', 'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK')) {
+        if (-not $manifest.Contains("`"$perm`"")) { $perms += "    <uses-permission android:name=`"$perm`" />`n" }
+    }
+    $manifest = Replace-Once $manifest '<application' ($perms + '<application') 'application-Tag im Manifest'
+    $manifest = Replace-Once $manifest '</application>' @'
+    <service android:name=".KlangService" android:exported="false"
+        android:foregroundServiceType="mediaPlayback" android:stopWithTask="true" />
+</application>
+'@.TrimEnd() 'Ende des application-Tags im Manifest'
+    Write-TextNoBom -Path $manifestPath -Content $manifest
+    Write-Host "  [ok] Vordergrunddienst eingebaut" -ForegroundColor Green
+}
 
 Write-TextNoBom -Path $mainActivityPath -Content $java
 Write-Host "  [ok] Display-Bruecke eingebaut" -ForegroundColor Green
