@@ -51,7 +51,7 @@ Mischungen, Timer, Nachtbildschirm. Selbsttest 26/26; Start, Stopp,
 Zuschalten einer Ebene und Timer im Browser geprüft. Signierte APK
 `dist/klangraum-1.0.apk`.
 
-**Am Gerät noch nichts getestet und noch von niemandem gehört.** Offen:
+Damals noch ungehört (seit v1.6 am Gerät abgenommen, siehe unten). Offen war:
 
 1. Klingt es gut? Erwartbar sind Nachbesserungen an Pegeln und Klangfarben
    (Regen und Wellen sind die heikelsten).
@@ -117,3 +117,15 @@ Patch-Logik mit pwsh gegen ein Attrappen-Template geprüft. Web: `aheadSec`
 (Vorlauf 2,5 s im Hintergrund), Hintergrund-Prüfung `bgResult`/`BG`.
 Selbsttest 48/48. Testcheckliste fürs Handy: Claude Doc „Klangraum
 Gerätetest“.
+
+v1.6 am Pixel abgenommen (2026-12-14): Klang und Timer laufen bei Display aus,
+Daniel findet den Klang gut, nichts nachstimmen. APK am Laptop gebaut, nicht
+im Repo.
+
+v1.7 (code 8, 2026-12-22): Durchsicht mit Fehlerbehebungen, siehe CHANGELOG.
+In einer Cloud-Sitzung gebaut, **noch keine APK und am Gerät ungeprüft**.
+Selbsttest 52/52, alle Modi im Browser durchgespielt, Java kompiliert.
+Neue Regeln: Gesamtpegel nur über `masterTo`/`masterFollow` setzen (nie direkt
+an `E.master.gain`, sonst stimmt `E.goal` nicht); Kalendertage über
+`localDay`; Texte im Takt über `setText`. Am Gerät zu hören: ob der Regen
+(Tropfen aus dem Vorrat `dropBuffers`) klingt wie vorher.

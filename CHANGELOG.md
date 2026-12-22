@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.7 (code 8) – 2026-12-22
+
+- Klangmaler: Lief beim Malen der Einschlaf-Timer ab, blieb der Klangmaler
+  stumm. Jetzt kommt der Pegel zurück.
+- Nachtbildschirm: Am Ende des Timers bleibt er schwarz, statt die helle
+  Startseite im dunklen Zimmer zu zeigen.
+- Flow-Timer und Atem-Dirigent speichern den Tag in Ortszeit; bisher zählte
+  die erste Stunde nach Mitternacht (im Sommer zwei) zum Vortag.
+- Herzschlag-Musik plant im Hintergrund weiter voraus, wie Regen und Glocken.
+- Atem-Dirigent: Kommt 25 s lang kein Atemzug, gilt das alte Tempo nicht mehr.
+- Sparsamer: Regentropfen kommen aus einem Vorrat (rund ein Fünftel der
+  Rechenzeit bei starkem Regen im Hintergrund), der Takt läuft fünf- statt
+  zehnmal pro Sekunde mit mehr Vorlauf, und der Gesamtpegel wird nur noch bei
+  einer Änderung gesetzt.
+- Eigene Mischungen löschen braucht einen zweiten Tipp; Regler und Schalter
+  haben Namen für Screenreader.
+- Vordergrunddienst: Ein Stopp unmittelbar nach dem Start kann die App nicht
+  mehr abstürzen lassen.
+- Am Gerät noch ungeprüft.
+
 ## 1.6 (code 7) – 2026-12-13
 
 - Klang im Hintergrund: Ein Android-Vordergrunddienst mit ruhiger

@@ -126,12 +126,14 @@ const PENTA = [0, 2, 4, 7, 9, 12, 14, 16];        // Dur-Pentatonik ueber dem Gr
 function bellHz(root, step) { return root * 4 * Math.pow(2, PENTA[step % PENTA.length] / 12); }
 // Binaurale Schwebung nach sec Sekunden: fest, oder linear von beat nach ziel in dauer Minuten.
 function beatAt(p, sec) { return p.dauer > 0 ? p.beat + (p.ziel - p.beat) * clamp(sec / (p.dauer * 60), 0, 1) : p.beat; }
-// Ausblenden am Ende des Timers: in der letzten Minute linear auf 0.
 // Vorlauf fuer zeitgesteuerte Ebenen: knapp im Vordergrund, grosszuegig im Hintergrund (gedrosselte Takte).
-function aheadSec(hidden) { return hidden ? 2.5 : 0.3; }
+function aheadSec(hidden) { return hidden ? 2.5 : 0.6; }
 // Hintergrund-Pruefung: wall = Sekunden verdeckt (bis Klang regulaer endete), audio = so weit lief die Audio-Uhr.
 function bgResult(wall, audio) { return wall < 5 ? null : { min: Math.round(wall / 6) / 10, anteil: Math.round(clamp(audio / wall, 0, 1) * 100) / 100 }; }
+// Ausblenden am Ende des Timers: in der letzten Minute linear auf 0.
 function timerGain(remainSec, vol) { return remainSec <= 0 ? 0 : vol * Math.min(1, remainSec / 60); }
+// Kalendertag in Ortszeit (toISOString waere UTC: nach Mitternacht noch der Vortag).
+function localDay(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 // Rauschen als Schleife: n Werte, an der Nahtstelle ueberblendet, auf gleiche Lautheit gebracht.
 // weiss = alle Frequenzen gleich, rosa = hoehenaermer, braun = dumpf und tief.
 function noiseData(type, n, rnd) {
@@ -165,6 +167,28 @@ function noiseBuffer(ac, type) {
   }
   return c[type];
 }
+// Regentropfen auf Vorrat: kurze, hell gefilterte Rauschstoesse, jeder mit eigener Tonhoehe, Laenge, Staerke
+// und Stelle im Stereobild, einmal je Kontext berechnet. Pro Tropfen laeuft so nur eine Klangquelle statt
+// einer Kette aus Quelle, Filter, Huellkurve und Panorama (rund ein Viertel der Rechenzeit).
+const DROPS = 96, dropCache = new WeakMap();
+function dropData(sr, rnd) {
+  const len = 0.03 + rnd() * 0.06, n = Math.ceil(len * sr), amp = 0.25 + rnd() * 0.6, at = 0.003 * sr;
+  // Bandpass wie BiquadFilterNode
+  const w = 2 * Math.PI * (1800 + rnd() * 5500) / sr, al = Math.sin(w) / (2 * (1.5 + rnd() * 3)), a0 = 1 + al, b0 = al / a0, a1 = -2 * Math.cos(w) / a0, a2 = (1 - al) / a0;
+  const pan = rnd() * 2 - 1, q = (pan <= 0 ? pan + 1 : pan) * Math.PI / 2, c = Math.cos(q), s = Math.sin(q);
+  const burst = () => { const y = new Float32Array(n); let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (let i = 0; i < n; i++) { const x = (rnd() * 2 - 1) * 0.3464, v = b0 * (x - x2) - a1 * y1 - a2 * y2; x2 = x1; x1 = x; y2 = y1; y1 = v;
+      y[i] = v * (i < at ? amp * i / at : amp * Math.pow(0.001 / amp, (i - at) / (n - at))); }
+    return y; };
+  const l = burst(), r = burst();
+  for (let i = 0; i < n; i++) { const a = l[i], b = r[i]; if (pan <= 0) { l[i] = a + b * c; r[i] = b * s; } else { l[i] = a * c; r[i] = b + a * s; } }   // Panorama wie StereoPannerNode
+  return [l, r];
+}
+function dropBuffers(ac) {
+  let p = dropCache.get(ac);
+  if (!p) { p = Array.from({ length: DROPS }, () => { const d = dropData(ac.sampleRate, Math.random), b = ac.createBuffer(2, d[0].length, ac.sampleRate); b.copyToChannel(d[0], 0); b.copyToChannel(d[1], 1); return b; }); dropCache.set(ac, p); }
+  return p;
+}
 
 // ---------------------------------------------------------------- Ebenen
 // Jede Ebene: build(ac, out, p, ctx) -> {update(p), tick(now)?, stop()}.
@@ -192,21 +216,17 @@ const LAYERS = {
     } },
   regen: { name: 'Regen', def: { on: false, vol: 0.5, staerke: 0.5 },
     build(ac, out, p, ctx) {
-      const g = ac.createGain(), hp = ac.createBiquadFilter(), gh = ac.createGain(), src = loopSource(ac, 'rosa');
+      const g = ac.createGain(), hp = ac.createBiquadFilter(), gh = ac.createGain(), src = loopSource(ac, 'rosa'), drops = dropBuffers(ac);
       const ahead = () => (ctx && ctx.ahead ? ctx.ahead() : 0.3);
       hp.type = 'highpass'; hp.frequency.value = 1500; g.gain.value = 0; src.connect(hp); hp.connect(gh); gh.connect(g); g.connect(out);
       let next = 0;
       const L = { update(q) { p = q; setP(gh.gain, 0.3 + 1.1 * p.staerke, ac); setP(g.gain, volGain(p.vol), ac); },
-        // Einzelne Tropfen: kurze, hell gefilterte Rauschstoesse an zufaelligen Stellen im Stereobild.
+        // Einzelne Tropfen aus dem Vorrat, zufaellig gewaehlt und leicht verstimmt.
         tick(now) {
           if (next < now) next = now;
           while (next < now + ahead()) {
-            const d = ac.createBufferSource(), bp = ac.createBiquadFilter(), e = ac.createGain(), len = 0.03 + Math.random() * 0.06;
-            d.buffer = noiseBuffer(ac, 'weiss'); bp.type = 'bandpass'; bp.frequency.value = 1800 + Math.random() * 5500; bp.Q.value = 1.5 + Math.random() * 3;
-            e.gain.setValueAtTime(0, next); e.gain.linearRampToValueAtTime(0.25 + Math.random() * 0.6, next + 0.003); e.gain.exponentialRampToValueAtTime(0.001, next + len);
-            d.connect(bp); bp.connect(e);
-            if (ac.createStereoPanner) { const pan = ac.createStereoPanner(); pan.pan.value = Math.random() * 2 - 1; e.connect(pan); pan.connect(g); } else e.connect(g);
-            d.start(next, Math.random() * 5, len + 0.02);
+            const d = ac.createBufferSource(); d.buffer = drops[Math.floor(Math.random() * drops.length)]; d.playbackRate.value = 0.9 + Math.random() * 0.2;
+            d.connect(g); d.start(next);
             next += -Math.log(1 - Math.random()) / (3 + 45 * p.staerke);
           }
         }, stop() { fadeOut(ac, g, [src]); } };
@@ -260,14 +280,14 @@ const LAYERS = {
       const g = ac.createGain(), m = ac.createChannelMerger(2), l = ac.createOscillator(), r = ac.createOscillator();
       g.gain.value = 0; l.frequency.value = p.traeger; r.frequency.value = p.traeger + p.beat;
       l.connect(m, 0, 0); r.connect(m, 0, 1); m.connect(g); g.connect(out); l.start(); r.start();
-      let t0 = ac.currentTime, key = '';
+      let t0 = ac.currentTime, key = '', hz = 0;
       const L = { now: p.beat,
         update(q) {
           p = q; const k = p.beat + '|' + p.ziel + '|' + p.dauer;
           if (k !== key) { key = k; t0 = ac.currentTime; }        // Verlauf neu starten, wenn er geaendert wurde
           setP(l.frequency, p.traeger, ac); setP(g.gain, volGain(p.vol) * 0.45, ac); L.tick(ac.currentTime);
         },
-        tick(now) { L.now = beatAt(p, now - t0); setP(r.frequency, p.traeger + L.now, ac, 0.3); },
+        tick(now) { L.now = beatAt(p, now - t0); if (p.traeger + L.now !== hz) { hz = p.traeger + L.now; setP(r.frequency, hz, ac, 0.3); } },
         stop() { fadeOut(ac, g, [l, r]); } };
       L.update(p); return L;
     } },
@@ -300,7 +320,7 @@ const PRESETS = [
 const DEFAULT_SETTINGS = { schema: 1, vol: 0.7, timerMin: 0, layers: PRESETS[0].layers, own: [] };
 function load(k, fb) { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? fb : v; } catch (e) { return fb; } }
 let saveOk = true;
-function save() { try { localStorage.setItem(K.set, JSON.stringify(S)); } catch (e) { saveOk = false; } }
+function save() { try { localStorage.setItem(K.set, JSON.stringify(S)); saveOk = true; } catch (e) { saveOk = false; } }
 // Gespeicherte Mischung mit den Vorgaben auffuellen (neue Ebenen oder Regler nach einem Update).
 function normLayers(l) { const o = defLayers(); ORDER.forEach(id => { if (l && l[id]) Object.assign(o[id], l[id]); }); return o; }
 const S = Object.assign({}, DEFAULT_SETTINGS, load(K.set, {}));
@@ -312,10 +332,11 @@ S.layers = normLayers(S.layers); S.own = (S.own || []).map(p => ({ name: String(
 
 // ---------------------------------------------------------------- Wiedergabe
 // over = Ebenen eines Modus (Flow-Timer) statt der Mischung von der Startseite; fade = Faktor 0..1 obendrauf.
-const E = { ac: null, master: null, live: {}, playing: false, timer: 0, end: 0, stopTo: 0, over: null, fade: 1, hold: 0 };
+const E = { ac: null, master: null, live: {}, playing: false, timer: 0, end: 0, stopTo: 0, over: null, fade: 1, hold: 0, goal: 0 };
+const TICK_MS = 200;                               // Takt der Wiedergabe; muss klar unter aheadSec(false) liegen
 const curLayers = () => E.over || S.layers;
 // ahead: wie weit Regen und Glocken im Voraus planen. Im Hintergrund drosselt der Browser die Takte auf
-// etwa einmal pro Sekunde; mit 0,3 s Vorlauf gaebe das Luecken im Regen.
+// etwa einmal pro Sekunde; mit dem kurzen Vorlauf gaebe das Luecken im Regen.
 const ctxApi = { root: () => curLayers().drone.root, ahead: () => aheadSec(document.hidden) };
 // Klang bereitstellen. Ebenen einer eben gestoppten Mischung sofort abbauen, statt sie unter dem neuen Klang weiterlaufen zu lassen.
 function ensureAudio() {
@@ -337,7 +358,7 @@ const BG = { t: 0, a: 0, end: 0, key: 'klangraum.bgcheck.v1' };
 function bgLast() { try { return JSON.parse(localStorage.getItem(BG.key)); } catch (e) { return null; } }
 document.addEventListener('visibilitychange', () => {
   if (!E.ac) return;
-  if (document.hidden) { Object.assign(BG, busy() && E.ac.state === 'running' ? { t: Date.now(), a: E.ac.currentTime, end: 0 } : { t: 0 }); if (E.playing) tick(); return; }
+  if (document.hidden) { Object.assign(BG, busy() && E.ac.state === 'running' ? { t: Date.now(), a: E.ac.currentTime, end: 0 } : { t: 0 }); if (E.playing) tick(); if (H.on) pulsTick(); return; }
   if (!BG.t) return;
   const r = bgResult(((BG.end || Date.now()) - BG.t) / 1000, E.ac.currentTime - BG.a); BG.t = 0;
   if (!r) return;
@@ -345,7 +366,9 @@ document.addEventListener('visibilitychange', () => {
   console.log('Hintergrund-Pruefung', r);
   if (r.anteil < 0.9) openModal('<h3>Klang im Hintergrund unterbrochen</h3><p class="small">Die App war ' + r.min.toLocaleString('de-DE') + ' min verdeckt, der Klang lief davon nur ' + Math.round(r.anteil * 100) + ' %. Lass die App zum Einschlafen offen und nutze den Nachtbildschirm.</p><div class="btns"><button class="primary" id="m-x">Verstanden</button></div>', () => { $('m-x').onclick = closeModal; });
 });
-function masterTo(v, tc) { E.master.gain.cancelScheduledValues(E.ac.currentTime); E.master.gain.setTargetAtTime(v, E.ac.currentTime, tc || 0.3); }
+// Gesamtpegel: goal merkt sich das Ziel, damit die Takte nur bei einer Aenderung etwas planen. Immer hierueber setzen.
+function masterTo(v, tc) { E.goal = v; E.master.gain.cancelScheduledValues(E.ac.currentTime); E.master.gain.setTargetAtTime(v, E.ac.currentTime, tc || 0.3); }
+function masterFollow(v) { if (v !== E.goal) masterTo(v); }
 function keepOn(on) { if (NATIVE && NATIVE.setKeepScreenOn) NATIVE.setKeepScreenOn(on); }
 // Alle Sonder-Modi beenden, ausser dem genannten.
 function stopModes(except) { if (D.on && except !== 'atem') dirigentStop(); if (F.on && except !== 'flow') flowStop(); if (H.on && except !== 'puls') pulsStop(); if (M.on && except !== 'maler') malerStop(); }
@@ -360,33 +383,34 @@ function tick() {
   let v = S.vol * E.fade;
   if (E.end) { const rem = (E.end - Date.now()) / 1000; if (rem <= 0) { stop(); return; } v = timerGain(rem, S.vol); }
   if (E.end || $('bb-now')) updateStatus();
-  E.master.gain.setTargetAtTime(volGain(v), now, 0.3);
+  masterFollow(volGain(v));
 }
 // mode = true: ein Modus (Flow-Timer) spielt ueber E.over, ohne Einschlaf-Timer.
 function play(mode) {
   if (!mode) { stopModes('maler'); E.over = null; E.fade = 1; }
   ensureAudio();
   E.playing = true; E.end = !mode && S.timerMin ? Date.now() + S.timerMin * 60000 : 0;
-  ORDER.forEach(applyLayer); clearInterval(E.timer); E.timer = setInterval(tick, 100); tick();
+  ORDER.forEach(applyLayer); clearInterval(E.timer); E.timer = setInterval(tick, TICK_MS); tick();
   keepOn(true);
   updateStatus();
 }
 function stop() {
   if (!E.playing) return;
   E.playing = false; clearInterval(E.timer); E.end = 0;
-  if (M.on) ORDER.forEach(applyLayer);          // der Klangmaler spielt weiter: nur die Ebenen ausblenden
+  // Der Klangmaler spielt weiter: nur die Ebenen ausblenden und den vom Timer abgesenkten Pegel zurueckholen.
+  if (M.on) { ORDER.forEach(applyLayer); masterTo(volGain(S.vol), 0.5); }
   else { masterTo(0, 0.15); E.stopTo = setTimeout(() => { ORDER.forEach(applyLayer); idle(); }, 700); }
-  if (!M.on) keepOn(false);
-  if (!$('night').hidden) nightOff();
+  if (!M.on) keepOn(false);                     // der Nachtbildschirm bleibt schwarz, das Display geht von selbst aus
   updateStatus();
 }
 function fmtClock(sec) { sec = Math.max(0, Math.ceil(sec)); return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); }
+// Nur bei echter Aenderung schreiben: laeuft im Takt mit, auch nachts.
+function setText(el, txt) { if (el && el.textContent !== txt) el.textContent = txt; }
 function updateStatus() {
-  const b = $('play'); if (b) { b.textContent = E.playing ? '⏸  Stopp' : '▶  Start'; b.className = E.playing ? '' : 'primary'; }
-  const st = $('status');
-  if (st) st.textContent = !E.playing ? (anyOn() ? '' : 'Schalte mindestens eine Ebene ein.') : E.end ? 'Timer: noch ' + fmtClock((E.end - Date.now()) / 1000) : 'läuft ohne Timer';
-  if (!$('night').hidden) $('night-t').textContent = E.end ? fmtClock((E.end - Date.now()) / 1000) : '';
-  const bb = $('bb-now'); if (bb) bb.textContent = E.live.binaural ? 'Schwebung gerade: ' + fmtNum(E.live.binaural.now) + ' Hz' : 'Der Verlauf beginnt mit dem Start der Wiedergabe.';
+  const b = $('play'); if (b) { setText(b, E.playing ? '⏸  Stopp' : '▶  Start'); b.className = E.playing ? '' : 'primary'; }
+  setText($('status'), !anyOn() ? 'Schalte mindestens eine Ebene ein.' : !E.playing ? '' : E.end ? 'Timer: noch ' + fmtClock((E.end - Date.now()) / 1000) : 'läuft ohne Timer');
+  if (!$('night').hidden) setText($('night-t'), E.end ? fmtClock((E.end - Date.now()) / 1000) : E.playing ? '' : 'Tippen zum Schließen');
+  setText($('bb-now'), E.live.binaural ? 'Schwebung gerade: ' + fmtNum(E.live.binaural.now) + ' Hz' : 'Der Verlauf beginnt mit dem Start der Wiedergabe.');
 }
 function anyOn() { return ORDER.some(id => S.layers[id].on); }
 // Nachtbildschirm: schwarz und so dunkel wie moeglich, das Display bleibt aber an.
@@ -412,6 +436,8 @@ function breathTracker() {
       T.amp = Math.sqrt(ax[T.axis].pow) * 1.5; T.v = T.amp > 0.01 ? clamp(ax[T.axis].sig / T.amp, -1, 1) : 0;
       if (T.v < -0.3) T.armed = true;
       else if (T.armed && T.v > 0.3) { T.armed = false; const b = T.breaths; b.push(t); if (b.length >= 3) { const k = Math.min(4, b.length - 1); T.rate = 60 * k / (b[b.length - 1] - b[b.length - 1 - k]); } }
+      // Seit 25 s kein Atemzug mehr: Das alte Tempo gilt nicht laenger (Handy verrutscht oder weggelegt).
+      if (T.breaths.length && t - T.breaths[T.breaths.length - 1] > 25) { T.rate = null; T.breaths = []; }
       return T.v;
     } };
   return T;
@@ -431,7 +457,7 @@ function dirigentStart() {
   f.type = 'lowpass'; f.frequency.value = 500; g.gain.value = 0.3; src.connect(f); f.connect(g); g.connect(E.master);
   const root = midiHz(S.layers.drone.root), oscs = [1, 1.5, 2].map((m, i) => { const o = ac.createOscillator(), a = ac.createGain(); o.frequency.value = root * m; a.gain.value = [0.5, 0.22, 0.12][i]; o.connect(a); a.connect(fp); o.start(); return o; });
   fp.type = 'lowpass'; fp.frequency.value = 700; gp.gain.value = 0; fp.connect(gp); gp.connect(E.master);
-  E.master.gain.cancelScheduledValues(ac.currentTime); E.master.gain.setTargetAtTime(volGain(S.vol), ac.currentTime, 0.5);
+  masterTo(volGain(S.vol), 0.5);
   Object.assign(D, { on: true, tracker: breathTracker(), nodes: { g, f, gp, srcs: [src].concat(oscs) }, t0: Date.now(), end: Date.now() + S.dirigent.min * 60000, phase: 0, rates: [], nextRate: 10, got: 0, lastTick: performance.now(), result: null });
   const m0 = performance.now();
   D.handler = e => { const a = e.accelerationIncludingGravity; if (!a || a.x == null) return; D.got++; D.tracker.push((performance.now() - m0) / 1000, a.x, a.y, a.z); };
@@ -451,7 +477,7 @@ function dirigentTick() {
   if (pr) { D.phase += dt * pr / 60; D.nodes.gp.gain.setTargetAtTime(0.32 * (1 - Math.cos(2 * Math.PI * D.phase)) / 2, ac.currentTime, 0.15); }
   else D.nodes.gp.gain.setTargetAtTime(0, ac.currentTime, 0.3);
   if (T.rate && el >= D.nextRate) { D.rates.push(T.rate); D.nextRate = el + 5; }       // alle 5 s einen Messwert festhalten
-  E.master.gain.setTargetAtTime(volGain(timerGain((D.end - Date.now()) / 1000, S.vol)), ac.currentTime, 0.3);
+  masterFollow(volGain(timerGain((D.end - Date.now()) / 1000, S.vol)));
   const q = id => $(id);
   if (q('d-rate')) {
     q('d-rate').textContent = T.rate ? fmtNum(T.rate) : '–';
@@ -466,7 +492,7 @@ function dirigentStop(fehler) {
   if (NATIVE && NATIVE.setKeepScreenOn) NATIVE.setKeepScreenOn(false);
   const sum = dirigentSummary(D.rates), min = Math.round((Date.now() - D.t0) / 6000) / 10;
   D.result = fehler ? { fehler } : { min, sum };
-  if (!fehler && sum) { S.dirigent.log.push({ d: new Date().toISOString().slice(0, 10), min, start: sum.start, ende: sum.ende }); S.dirigent.log = S.dirigent.log.slice(-20); save(); }
+  if (!fehler && sum) { S.dirigent.log.push({ d: localDay(new Date()), min, start: sum.start, ende: sum.ende }); S.dirigent.log = S.dirigent.log.slice(-20); save(); }
   if ((location.hash || '') === '#atem') render('atem');
 }
 
@@ -522,7 +548,7 @@ function flowStop(fertig) {
   F.on = false; clearInterval(F.timer);
   const el = (Date.now() - F.t0) / 1000, min = Math.round(flowFocusSec(F.plan, el) / 60);
   F.result = { min, fertig: !!fertig };
-  if (min >= 1) { S.flow.log.push({ d: new Date().toISOString().slice(0, 10), min }); S.flow.log = S.flow.log.slice(-40); save(); }
+  if (min >= 1) { S.flow.log.push({ d: localDay(new Date()), min }); S.flow.log = S.flow.log.slice(-40); save(); }
   stop(); E.over = null; E.fade = 1;
   if ((location.hash || '') === '#flow') render('flow');
 }
@@ -539,7 +565,7 @@ function tapBpm(times) {
 // Tempo nach sec Sekunden: gehalten, oder in den ersten 70 % der Dauer gleichmaessig zum Ziel hinunter.
 function pulsTempo(c, sec) { if (c.modus !== 'ruhe' || c.ziel >= c.bpm) return c.bpm; return c.bpm + (c.ziel - c.bpm) * clamp(sec / (c.min * 60 * 0.7), 0, 1); }
 const PULS_STEPS = [0, 1, 1, -1, -1, 2, -2];
-function buildPuls(ac, out, c, root, rnd) {
+function buildPuls(ac, out, c, root, rnd, ahead) {
   const g = ac.createGain(), lp = ac.createBiquadFilter(), dl = ac.createDelay(1), fb = ac.createGain(), pad = ac.createGain();
   g.gain.value = 0; g.gain.setTargetAtTime(1, ac.currentTime, 0.4); g.connect(out);
   lp.type = 'lowpass'; lp.frequency.value = 1800; lp.connect(g); dl.delayTime.value = 0.41; fb.gain.value = 0.3; lp.connect(dl); dl.connect(fb); fb.connect(dl); dl.connect(g);
@@ -551,7 +577,7 @@ function buildPuls(ac, out, c, root, rnd) {
   const L = { beats: [], bpm: c.bpm,
     tick(now) {
       if (next < now) next = now + 0.02;
-      while (next < now + 0.3) {
+      while (next < now + (ahead ? ahead() : 0.3)) {
         L.bpm = pulsTempo(c, next - t0); const per = 60 / L.bpm; L.beats.push(next);
         thump(next, 0.5, 62); thump(next + Math.min(0.32, per * 0.36), 0.3, 74);          // lub-dub
         if (rnd() < 0.6) {                                                                // Melodieton: kleiner Schritt in der Pentatonik
@@ -569,13 +595,13 @@ const H = { on: false, L: null, t0: 0, end: 0, timer: 0, taps: [], result: null 
 function pulsStart() {
   stopModes('puls'); if (E.playing) stop(); const ac = ensureAudio();
   masterTo(volGain(S.vol), 0.5);
-  Object.assign(H, { on: true, L: buildPuls(ac, E.master, Object.assign({}, S.puls), midiHz(S.layers.drone.root), Math.random), t0: Date.now(), end: Date.now() + S.puls.min * 60000, result: null });
-  H.timer = setInterval(pulsTick, 100); keepOn(true); render('puls');
+  Object.assign(H, { on: true, L: buildPuls(ac, E.master, Object.assign({}, S.puls), midiHz(S.layers.drone.root), Math.random, ctxApi.ahead), t0: Date.now(), end: Date.now() + S.puls.min * 60000, result: null });
+  H.timer = setInterval(pulsTick, TICK_MS); keepOn(true); render('puls');
 }
 function pulsTick() {
   if (!H.on) return;
   const rem = (H.end - Date.now()) / 1000; if (rem <= 0) { pulsStop(true); return; }
-  H.L.tick(E.ac.currentTime); E.master.gain.setTargetAtTime(volGain(timerGain(rem, S.vol)), E.ac.currentTime, 0.3);
+  H.L.tick(E.ac.currentTime); masterFollow(volGain(timerGain(rem, S.vol)));
   if ($('hp-now')) { $('hp-now').textContent = Math.round(H.L.bpm); $('hp-left').textContent = 'noch ' + fmtClock(rem); }
 }
 function pulsStop(fertig) {
@@ -645,7 +671,7 @@ VIEWS.flow = () => {
     $('f-stop').onclick = () => flowStop(); flowTick(); return;
   }
   if (!mixByRef(c.mix, S.own)) c.mix = 'b:Fokus'; if (c.pauseMix && !mixByRef(c.pauseMix, S.own)) c.pauseMix = '';
-  const heute = new Date().toISOString().slice(0, 10), sumH = c.log.filter(x => x.d === heute).reduce((a, x) => a + x.min, 0);
+  const heute = localDay(new Date()), sumH = c.log.filter(x => x.d === heute).reduce((a, x) => a + x.min, 0);
   let h = '';
   if (F.result) h += '<div class="card"><h2>' + (F.result.fertig ? 'Geschafft' : 'Beendet') + '</h2><div style="font-size:28px;font-weight:700">' + F.result.min + ' min Fokus</div>' + (F.result.min < 1 ? '<div class="muted small">Unter einer Minute wird nicht gezählt.</div>' : '') + '</div>';
   h += '<div class="card"><h2>Fokus-Blöcke</h2><label class="f" style="margin-top:0">Fokus</label>' + chipRow('data-ff', [15, 25, 45, 50, 90].map(m => [m, m + ' min']), c.fokus) +
@@ -672,7 +698,7 @@ VIEWS.puls = () => {
   if (H.result) h += '<div class="card"><h2>' + (H.result.fertig ? 'Fertig' : 'Beendet') + '</h2><div class="small">' + fmtNum(H.result.min) + ' min, zuletzt ' + H.result.bpm + ' Schläge pro Minute.</div></div>';
   h += '<div class="card"><h2>Dein Puls</h2><div style="text-align:center"><span class="bigno" id="hp-bpm">' + c.bpm + '</span> <span class="muted">pro Minute</span></div>' +
     '<button id="h-tap">Fühl deinen Puls am Hals und tippe hier bei jedem Schlag mit</button><div class="muted small" id="hp-tapmsg" style="margin-top:6px;min-height:20px">Ab vier Tippern steht das Tempo.</div>' +
-    '<label class="f">oder von Hand einstellen</label><input type="range" id="hp-sl" min="40" max="140" step="1" value="' + c.bpm + '"></div>';
+    '<label class="f">oder von Hand einstellen</label><input type="range" id="hp-sl" aria-label="Schläge pro Minute" min="40" max="140" step="1" value="' + c.bpm + '"></div>';
   h += '<div class="card"><h2>Die Musik</h2>' + chipRow('data-hm', [['halten', 'bleibt in meinem Tempo'], ['ruhe', 'führt mich zur Ruhe']], c.modus) +
     (c.modus === 'ruhe' ? '<label class="f">Ziel (Schläge pro Minute)</label>' + chipRow('data-hz', [50, 55, 60, 65].map(m => [m, String(m)]), c.ziel) : '') +
     '<label class="f">Dauer</label>' + chipRow('data-hd', [5, 10, 15, 20].map(m => [m, m + ' min']), c.min) + '<button class="primary block" id="hp-go">Start</button></div>';
@@ -692,7 +718,7 @@ VIEWS.maler = () => {
   const c = S.maler, n = MALER.length;
   view.innerHTML = '<div id="pad">' + MALER.map((m, i) => i ? '<div class="col' + (m % 12 === 0 ? ' root' : '') + '" style="left:' + (100 * i / n) + '%"></div>' : '').join('') + '<div class="hint" id="pad-hint">Tippen und wischen.<br>Links tief, rechts hoch. Oben hell, unten dunkel.<br>Bis zu vier Finger.</div></div>' +
     '<div class="card"><label class="f" style="margin-top:0">Tonart</label>' + chipRow('data-mr', ROOTS.map(r => [r[1], r[0]]), S.layers.drone.root) +
-    '<div class="row" style="margin-top:10px"><span class="lname">Klangteppich darunter</span><label class="sw"><input type="checkbox" id="m-tep"' + (c.teppich ? ' checked' : '') + '><i></i></label></div></div>' +
+    '<div class="row" style="margin-top:10px"><span class="lname">Klangteppich darunter</span><label class="sw"><input type="checkbox" id="m-tep" aria-label="Klangteppich darunter"' + (c.teppich ? ' checked' : '') + '><i></i></label></div></div>' +
     '<div class="muted small">Jede Stelle ist ein Ton der Tonart, deshalb passt alles zusammen. Kippen nach links oder rechts schiebt den Klang zur Seite, das obere Ende anheben gibt mehr Echo. Läuft gerade eine Mischung, malst du darüber.</div>';
   const pad = $('pad'), dots = {};
   const xy = e => { const r = pad.getBoundingClientRect(); return [clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1)]; };
@@ -732,7 +758,7 @@ function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<':
 function slider(id, key, label, v, rng) {
   const r = rng || [0, 1, 0.01];
   return '<label class="f">' + label + (rng ? ': <b data-lab="' + id + '.' + key + '">' + fmtNum(v) + '</b> ' + r[3] : '') + '</label>' +
-    '<input type="range" min="' + r[0] + '" max="' + r[1] + '" step="' + r[2] + '" value="' + v + '" data-l="' + id + '" data-k="' + key + '">';
+    '<input type="range" min="' + r[0] + '" max="' + r[1] + '" step="' + r[2] + '" value="' + v + '" aria-label="' + LAYERS[id].name + ': ' + label + '" data-l="' + id + '" data-k="' + key + '">';
 }
 function fmtNum(v) { return String(Math.round(v * 10) / 10).replace('.', ','); }
 function chips(id, key, opts, cur) { return '<div class="chips" style="margin-top:8px">' + opts.map(o => '<button class="chip' + (o[0] === cur ? ' on' : '') + '" data-l="' + id + '" data-k="' + key + '" data-v="' + o[0] + '">' + o[1] + '</button>').join('') + '</div>'; }
@@ -756,7 +782,7 @@ VIEWS.home = () => {
   if (!saveOk) h += '<div class="card small bad">Einstellungen ließen sich nicht speichern.</div>';
   if (window.KR_TEST) h += '<div class="card small" id="selftest">Selbsttest: ' + KR_TEST.ok + ' OK, ' + KR_TEST.fail + ' Fehler</div>';
   h += '<div class="card"><button id="play"></button><div class="muted small" id="status" style="margin-top:8px;min-height:20px"></div>' +
-    '<label class="f">Gesamtlautstärke</label><input type="range" id="vol" min="0" max="1" step="0.01" value="' + S.vol + '"></div>';
+    '<label class="f">Gesamtlautstärke</label><input type="range" id="vol" aria-label="Gesamtlautstärke" min="0" max="1" step="0.01" value="' + S.vol + '"></div>';
   h += '<div class="card"><h2>Mischungen</h2><div class="chips">' +
     PRESETS.map((p, i) => '<button class="chip' + (sameMix(p.layers, S.layers) ? ' on' : '') + '" data-p="b' + i + '">' + p.name + '</button>').join('') +
     S.own.map((p, i) => '<button class="chip' + (sameMix(p.layers, S.layers) ? ' on' : '') + '" data-p="o' + i + '">' + esc(p.name) + '</button>').join('') +
@@ -764,7 +790,7 @@ VIEWS.home = () => {
   h += '<div class="card"><h2>Einschlaf-Timer</h2><div class="chips">' + [0, 15, 30, 45, 60, 90].map(m => '<button class="chip' + (S.timerMin === m ? ' on' : '') + '" data-t="' + m + '">' + (m ? m + ' min' : 'aus') + '</button>').join('') +
     '</div><div class="muted small" style="margin-top:6px">In der letzten Minute wird der Klang langsam leiser.</div></div>';
   ORDER.forEach(id => { const p = S.layers[id];
-    h += '<div class="card' + (p.on ? '' : ' off') + '" id="c-' + id + '"><div class="row"><span class="lname">' + LAYERS[id].name + '</span><label class="sw"><input type="checkbox" data-on="' + id + '"' + (p.on ? ' checked' : '') + '><i></i></label></div>' +
+    h += '<div class="card' + (p.on ? '' : ' off') + '" id="c-' + id + '"><div class="row"><span class="lname">' + LAYERS[id].name + '</span><label class="sw"><input type="checkbox" aria-label="' + LAYERS[id].name + '" data-on="' + id + '"' + (p.on ? ' checked' : '') + '><i></i></label></div>' +
       (p.on ? layerControls(id, p) : '') + '</div>'; });
   h += '<div class="card"><h2>Mehr als Mischungen</h2><div class="modes">' + [['atem', 'Atem-Dirigent', 'dein Atem steuert den Klang'], ['flow', 'Flow-Timer', 'Fokus-Blöcke mit Klang und Gong'], ['puls', 'Herzschlag-Musik', 'Musik im Tempo deines Pulses'], ['maler', 'Klangmaler', 'wischen und kippen, immer in der Tonart']]
     .map(m => '<button id="h-' + m[0] + '"><b>' + m[1] + '</b><span>' + m[2] + '</span></button>').join('') + '</div></div>';
@@ -812,7 +838,9 @@ function editDialog() {
   openModal('<h3>Eigene Mischungen</h3>' + S.own.map((p, i) => '<div class="row" style="margin-top:8px"><span class="grow">' + esc(p.name) + '</span><button data-d="' + i + '">Löschen</button></div>').join('') +
     '<div class="btns"><button class="ghost" id="m-x">Schließen</button></div>', () => {
     $('m-x').onclick = closeModal;
-    $('modal-in').querySelectorAll('[data-d]').forEach(b => b.onclick = () => { S.own.splice(+b.dataset.d, 1); save(); closeModal(); render('home'); });
+    $('modal-in').querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
+      if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'Wirklich löschen?'; return; }      // erst der zweite Tipp loescht
+      S.own.splice(+b.dataset.d, 1); save(); closeModal(); render('home'); });
   });
 }
 VIEWS.info = () => {
@@ -826,7 +854,7 @@ VIEWS.info = () => {
     '<div class="small muted">Alles wird im Moment des Abspielens berechnet. Deshalb wiederholt sich nichts, und die App braucht keine Audiodateien und kein Internet.</div></div>' +
     '<div class="card"><h2>Gut zu wissen</h2><ul class="small">' +
     '<li>Zum Einschlafen leise stellen. Dauerhaft lautes Rauschen über Kopfhörer kann dem Gehör schaden.</li>' +
-    '<li>Der Nachtbildschirm macht das Display schwarz und dunkel; Tippen beendet ihn. Der Klang läuft, solange die App geöffnet ist.</li>' +
+    '<li>Der Nachtbildschirm macht das Display schwarz und dunkel; Tippen beendet ihn. Endet der Timer, bleibt er schwarz und das Display geht von selbst aus.</li>' +
     '<li>Bei ausgeschaltetem Display oder in einer anderen App hält ein Eintrag in der Benachrichtigungsleiste den Klang am Leben. Klappt das auf deinem Handy nicht, meldet die App es beim Zurückkommen; dann verlass dich auf den Nachtbildschirm.</li>' + bgInfo() +
     '<li>Für binaurale Beats ist die Studienlage dünn und uneinheitlich. Sieh sie als angenehmen Klang, nicht als Mittel mit sicherer Wirkung. Bei Epilepsie vorher ärztlich nachfragen.</li></ul></div>' +
     '<div class="card"><h2>Die Modi</h2><ul class="small">' +
@@ -834,7 +862,7 @@ VIEWS.info = () => {
     '<li><b>Flow-Timer:</b> Fokus-Blöcke mit Klang, Pausen in Stille, ein Gong an jedem Wechsel.</li>' +
     '<li><b>Herzschlag-Musik:</b> ein weicher Herzschlag mit Melodie im Tempo deines Pulses, auf Wunsch langsam ruhiger.</li>' +
     '<li><b>Klangmaler:</b> ein Instrument zum Wischen und Kippen, das nicht schief klingen kann.</li></ul></div>' +
-    '<div class="muted small">Klangraum v1.6</div>';
+    '<div class="muted small">Klangraum v1.7</div>';
 };
 function bgInfo() {
   const r = bgLast(); if (!r) return '';
@@ -869,6 +897,7 @@ async function krTests() {
   t('midiHz', Math.abs(midiHz(69) - 440) < 1e-9 && Math.abs(midiHz(45) - 110) < 1e-9);
   t('bellHz: zwei Oktaven ueber dem Grundton, Pentatonik', Math.abs(bellHz(110, 0) - 440) < 1e-9 && Math.abs(bellHz(110, 3) - 440 * Math.pow(2, 7 / 12)) < 1e-9);
   t('timerGain: letzte Minute linear', timerGain(120, 0.8) === 0.8 && timerGain(30, 0.8) === 0.4 && timerGain(0, 0.8) === 0);
+  t('localDay: Kalendertag in Ortszeit', localDay(new Date(2026, 0, 5, 0, 10)) === '2026-01-05' && localDay(new Date(2026, 11, 31, 23, 50)) === '2026-12-31');
   t('fmtClock', fmtClock(125) === '2:05' && fmtClock(-3) === '0:00');
   const bp = { beat: 10, ziel: 2, dauer: 20 };
   t('beatAt: Verlauf von 10 nach 2 Hz in 20 min', beatAt(bp, 0) === 10 && beatAt(bp, 600) === 6 && beatAt(bp, 1200) === 2 && beatAt(bp, 5000) === 2);
@@ -881,10 +910,13 @@ async function krTests() {
   t('Signal folgt dem Atem', bt.follow > 0.8, bt.follow.toFixed(2));
   bt = breathe(6, 120, 0.3); t('Atem 6 pro Minute erkannt', bt.T.rate && Math.abs(bt.T.rate - 6) < 0.6, bt.T.rate && bt.T.rate.toFixed(2));
   bt = breathe(12, 60, 0); t('ruhig liegendes Handy: kein Atem', bt.T.rate === null && bt.T.v === 0, bt.T.rate);
+  bt = breathe(12, 60, 0.3); for (let i = 0; i < 1500; i++) bt.T.push(60 + i / 50, 0, 0, 9.81); t('Atem weg: altes Tempo verfaellt nach 25 s', bt.T.rate === null, bt.T.rate);
   t('Leitton: einen Zug langsamer, nie unter dem Ziel, aus bei "nur folgen"', pacerRate(12, 6) === 11 && pacerRate(6.4, 6) === 6 && pacerRate(12, 0) === 0 && pacerRate(null, 6) === 0);
   t('Auswertung Anfang und Ende', JSON.stringify(dirigentSummary([12, 12, 11, 10, 9, 8, 7, 7, 6])) === '{"start":12,"ende":7}' && dirigentSummary([12, 11]) === null);
   const N = 48000, w = noiseData('weiss', N, rnd), pk = noiseData('rosa', N, rnd), br = noiseData('braun', N, rnd);
   [['weiss', w], ['rosa', pk], ['braun', br]].forEach(x => { const s = stat(x[1]); t('Rauschen ' + x[0] + ': Pegel und Grenzen', s.bad === 0 && s.peak <= 1 && Math.abs(s.rms - 0.2) < 0.02, s.rms.toFixed(3) + ' / ' + s.peak.toFixed(2)); });
+  const dr = Array.from({ length: 40 }, () => dropData(48000, rnd)), ds = dr.map(d => [stat(d[0]), stat(d[1])]);
+  t('Regentropfen: kurz, hörbar, begrenzt, klingen aus', dr.every((d, i) => d[0].length <= 4320 && ds[i][0].bad + ds[i][1].bad === 0 && Math.max(ds[i][0].peak, ds[i][1].peak) > 0.01 && Math.max(ds[i][0].peak, ds[i][1].peak) < 1 && Math.abs(d[0][d[0].length - 1]) < 0.002));
   const cw = ac1(w), cp = ac1(pk), cb = ac1(br);
   t('weiss ist unkorreliert, rosa dunkler, braun am dunkelsten', Math.abs(cw) < 0.05 && cp > 0.3 && cb > 0.97 && cb > cp, [cw, cp, cb].map(v => v.toFixed(3)).join(' / '));
   // Naht der Schleife: der Sprung vom letzten zum ersten Wert darf nicht groesser sein als uebliche Schritte im Signal.
@@ -894,7 +926,7 @@ async function krTests() {
   t('Mischungen kennen nur vorhandene Ebenen und Regler', PRESETS.every(p => ORDER.every(id => Object.keys(p.layers[id]).sort().join() === Object.keys(LAYERS[id].def).sort().join())) && PRESETS.every(p => ORDER.some(id => p.layers[id].on)));
   t('normLayers fuellt fehlende Regler auf', normLayers({ noise: { on: true } }).noise.ton === 0.55 && normLayers(null).regen.on === false);
 
-  t('Hintergrund: Vorlauf und Pruefung', aheadSec(false) === 0.3 && aheadSec(true) === 2.5 && bgResult(3, 3) === null && JSON.stringify(bgResult(600, 600)) === '{"min":10,"anteil":1}' && bgResult(600, 150).anteil === 0.25 && bgResult(60, 61).anteil === 1);
+  t('Hintergrund: Vorlauf und Pruefung', aheadSec(false) === 0.6 && aheadSec(false) > 2 * TICK_MS / 1000 && aheadSec(true) === 2.5 && bgResult(3, 3) === null && JSON.stringify(bgResult(600, 600)) === '{"min":10,"anteil":1}' && bgResult(600, 150).anteil === 0.25 && bgResult(60, 61).anteil === 1);
 
   // Flow-Timer
   const fp = flowPlan({ fokus: 25, pause: 5, runden: 3 });
@@ -940,6 +972,8 @@ async function krTests() {
   let rp = null; try { rp = await renderWith((ac, m) => { const L = buildPuls(ac, m, { bpm: 90, modus: 'halten', ziel: 60, min: 10 }, 110, rnd); for (let tt = 0; tt < 4; tt += 0.25) L.tick(tt); return L; }); } catch (e) { console.error(e); }
   const gaps = rp ? rp.x.beats.slice(1).map((b, i) => b - rp.x.beats[i]) : [];
   t('Herzschlag-Musik: hörbar, begrenzt, Schläge im Takt (90 pro Minute)', rp && rp.l.bad === 0 && rp.l.rms > 0.01 && rp.l.peak < 0.99 && rp.r.peak < 0.99 && gaps.length >= 5 && gaps.every(g => Math.abs(g - 60 / 90) < 1e-6), rp && rp.l.rms.toFixed(3) + ' / ' + rp.l.peak.toFixed(2) + ' / ' + gaps.length + ' Abstände');
+  const pulsBeats = ah => { const ac = new Off(2, 44100, 44100), L = buildPuls(ac, ac.destination, { bpm: 90, modus: 'halten', ziel: 60, min: 10 }, 110, rnd, () => aheadSec(ah)); L.tick(0); return L.beats.length; };
+  t('Herzschlag-Musik plant im Hintergrund weiter voraus', pulsBeats(true) === 4 && pulsBeats(false) === 1, pulsBeats(true) + ' / ' + pulsBeats(false));
   let rm = null; try { rm = await renderWith((ac, m) => [0, 3, 6, 9].map(st => malerVoice(ac, m, malerHz(110, st), malerCut(0)))); } catch (e) { console.error(e); }
   t('Klangmaler: vier Stimmen hörbar und nicht übersteuert', rm && rm.l.bad === 0 && rm.l.rms > 0.02 && rm.l.peak < 0.99 && rm.r.peak < 0.99, rm && rm.l.rms.toFixed(3) + ' / ' + rm.l.peak.toFixed(2));
   const all = defLayers(); ORDER.forEach(id => { all[id].on = true; all[id].vol = 1; });

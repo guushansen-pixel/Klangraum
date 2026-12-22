@@ -29,6 +29,7 @@ public class KlangService extends Service {
     private static final String CHANNEL = "klang";
     private static final int ID = 1;
     private static volatile boolean running = false;
+    private static volatile boolean wanted = false;
 
     public static boolean isRunning() {
         return running;
@@ -37,8 +38,11 @@ public class KlangService extends Service {
     static void set(Context context, boolean on) {
         Context app = context.getApplicationContext();
         Intent intent = new Intent(app, KlangService.class);
+        wanted = on;
         if (!on) {
-            app.stopService(intent);
+            // Noch nicht bei startForeground angekommen: dann beendet onStartCommand den Dienst selbst.
+            // Ein stopService dazwischen laesst Android die App abstuerzen.
+            if (running) app.stopService(intent);
             return;
         }
         if (Build.VERSION.SDK_INT >= 26) {
@@ -57,6 +61,7 @@ public class KlangService extends Service {
             startForeground(ID, n);
         }
         running = true;
+        if (!wanted) stopSelf();
         return START_NOT_STICKY;
     }
 
