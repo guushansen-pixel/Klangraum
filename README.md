@@ -4,9 +4,10 @@ Offline-Android-App: Klanglandschaften zum Einschlafen, Konzentrieren und
 Meditieren, die das Handy im Moment des Abspielens selbst berechnet (Web
 Audio). Es gibt keine einzige Audiodatei, und nichts wiederholt sich.
 
-APK: [dist/klangraum-1.4.apk](dist/klangraum-1.4.apk) (v1.4). Für v1.5 (Design) und v1.6
-(Hintergrundwiedergabe) ist noch keine APK gebaut: am Laptop
-`.\build.ps1 -VersionName 1.6 -VersionCode 7 -Release`.
+APK im Repo: [dist/klangraum-1.4.apk](dist/klangraum-1.4.apk) (v1.4). v1.6 ist am
+Laptop gebaut und auf dem Pixel installiert, aber nicht eingecheckt. Für v1.7
+gibt es noch keine APK: am Laptop
+`.\build.ps1 -VersionName 1.7 -VersionCode 8 -Release`.
 
 ## Ebenen
 
@@ -15,7 +16,7 @@ Sechs Ebenen, einzeln schaltbar und mischbar:
 | Ebene | Wie sie entsteht | Regler |
 |---|---|---|
 | Rauschen | 6-Sekunden-Schleife (weiß, rosa nach Kellet, braun durch Aufsummieren), an der Naht überblendet, Tiefpass | Farbe, dumpf–hell |
-| Regen | rosa Rauschen über Hochpass plus einzelne Tropfen: kurze, zufällig gefilterte Rauschstöße, zufällig im Stereobild | Niesel–Schauer |
+| Regen | rosa Rauschen über Hochpass plus einzelne Tropfen: 96 beim Start berechnete, zufällig gefilterte Rauschstöße im Stereobild (`dropData`), in zufälliger Folge und leicht verstimmt | Niesel–Schauer |
 | Wellen | braunes Rauschen, Lautstärke und Filter von zwei langsamen Schwingungen mit ungleichen Perioden bewegt | langsam–schnell |
 | Klangteppich | vier Oszillatoren (Grundton, leicht verstimmt, Quinte, Oktave) hinter einem langsam atmenden Filter | Grundton C/D/E/G/A, dunkel–hell |
 | Glocken | Sinustöne aus der Dur-Pentatonik zwei Oktaven über dem Grundton, zufällige Abstände, Echo | selten–oft |
@@ -38,8 +39,10 @@ Ebenen zusammen vier Sekunden lang ohne Lautsprecher
 keine ungültigen Werte, bei den binauralen Beats unterschiedliche Kanäle.
 Dazu die Eigenschaften der drei Rauschfarben und die Naht der Schleife.
 
-**Nicht geprüft ist, wie es klingt.** Die Ebenen sind nach Zahlen
-abgestimmt, kein Mensch hat sie bisher gehört.
+**Wie es klingt, prüft der Selbsttest nicht.** Die Ebenen sind nach Zahlen
+abgestimmt; Daniel hat v1.6 am Pixel gehört und für gut befunden
+(2026-12-14). Die neue Tropfen-Berechnung aus v1.7 ist nur nach Zahlen
+verglichen (Pegel, Spitze, Stereobild, Klangfarbe).
 
 ## Grenzen
 
@@ -49,9 +52,10 @@ abgestimmt, kein Mensch hat sie bisher gehört.
   auch bei ausgeschaltetem Display oder in einer anderen App weiterläuft.
   Die Web-App schaltet ihn über `KrAndroid.setBackground` mit dem Zustand
   des `AudioContext` an und aus. Im Hintergrund planen Regen und Glocken
-  2,5 s statt 0,3 s voraus (`aheadSec`), weil der Browser die Takte dort
-  drosselt. Am Gerät ist das alles noch ungeprüft; `build.ps1
-  -NoBackground` baut notfalls ohne Dienst.
+  2,5 s statt 0,6 s voraus (`aheadSec`), weil der Browser die Takte dort
+  drosselt; seit v1.7 auch die Herzschlag-Musik. Am Pixel geprüft (v1.6,
+  2026-12-14): Klang und 15-Minuten-Timer laufen bei ausgeschaltetem
+  Display. `build.ps1 -NoBackground` baut notfalls ohne Dienst.
 - Hintergrund-Prüfung: Wird die App verdeckt, während Klang läuft, merkt
   sie sich Uhrzeit und Audio-Uhr und vergleicht beim Zurückkommen
   (`bgResult`). Lief der Klang weniger als 90 % der Zeit, sagt sie es in
@@ -118,7 +122,8 @@ der Atem steuert den Klang.
   schneller (0,6 s) minus ein langsamer (20 s) gleitender Mittelwert; die
   Achse mit der stärksten Bewegung wird auf etwa −1 bis 1 normiert. Ein
   Atemzug ist ein Durchgang von unten nach oben mit Hysterese; die
-  Atemfrequenz kommt aus den letzten bis zu vier Atemzügen.
+  Atemfrequenz kommt aus den letzten bis zu vier Atemzügen und verfällt,
+  wenn 25 s lang keiner mehr kommt.
 - **Klang:** Braunes Rauschen, dessen Lautstärke und Filter dem Atemsignal
   folgen (Brandung im eigenen Takt).
 - **Leitton:** ein leiser Akkord, der einen Atemzug pro Minute langsamer
